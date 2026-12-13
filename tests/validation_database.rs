@@ -119,6 +119,35 @@ struct Registration {
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
+struct PickTags {
+    #[validate(max_items(10), each(exists("tags", "id")))]
+    tag_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct PickTagMap {
+    #[validate(max_items(3), each(exists("tags", "id")))]
+    tags: std::collections::BTreeMap<String, i64>,
+}
+
+#[derive(Deserialize, Validate)]
+struct PickTagItem {
+    #[validate(exists("tags", "id"))]
+    tag_id: i64,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct PickTagItems {
+    #[validate(max_items(2))]
+    items: Vec<PickTagItem>,
+    #[validate(exists("tags", "id"))]
+    fallback_tag_id: Option<i64>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
 struct ForgotPassword {
     #[validate(required, email, exists("users", "email"))]
     email: String,
@@ -219,6 +248,16 @@ fn application(connection: ConnectionConfig) -> Application {
                 });
                 route.put("/teams/{team}/name", rename_team);
                 route.post("/teams/join", join_team);
+                route.post("/tags/pick", |Valid(form): Valid<PickTags>| async move {
+                    Json(form.tag_ids)
+                });
+                route.post(
+                    "/tags/map",
+                    |Valid(form): Valid<PickTagMap>| async move { Json(form.tags) },
+                );
+                route.post("/tags/items", |Valid(form): Valid<PickTagItems>| async move {
+                    Json(form.items.len())
+                });
                 route.post("/teams/{team}/invitations", invite);
                 route.post(
                     "/projects/{project}/labels",
@@ -655,6 +694,102 @@ async fn typed_database_rules_look_on_the_models_connection() -> laravel::Result
         app.scope(async || rules.validate(&unknown).await).await,
         Err(ValidationError::Invalid(_))
     ));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_that_fails_its_own_rules_doesnt_look_up_each_item() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    connection.idle_timeout = None;
+    connection.max_lifetime = None;
+    let app = application(connection);
+    seed(&app).await?;
+
+    let lookups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    app.scope({
+        let lookups = lookups.clone();
+        async move || {
+            db::listen(move |query| {
+                if query.sql.contains("tags") {
+                    lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    })
+    .await;
+    let lookups = move || lookups.swap(0, std::sync::atomic::Ordering::Relaxed);
+
+    let response = app
+        .post("/tags/pick")
+        .json(json!({ "tag_ids": vec![1; 1_000] }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "tag_ids": ["The tag ids field must not have more than 10 items."] })
+    );
+    assert_eq!(lookups(), 0, "a list over max_items isn't looked up item by item");
+
+    app.post("/tags/pick")
+        .json(json!({ "tag_ids": [1, 3, 1] }))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!([1, 3, 1]));
+    assert_eq!(lookups(), 3, "a list within max_items looks up every item");
+
+    let response = app
+        .post("/tags/pick")
+        .json(json!({ "tag_ids": [1, 9] }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "tag_ids.1": ["The selected tag_ids.1 is invalid."] })
+    );
+    assert_eq!(lookups(), 2);
+
+    // Sibling map keys whose names share a dot prefix must not suppress each other's lookups.
+    let response = app
+        .post("/tags/map")
+        .json(json!({ "tags": { "a": 999, "a.b": 888 } }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({
+            "tags.a": ["The selected tags.a is invalid."],
+            "tags.a.b": ["The selected tags.a.b is invalid."],
+        })
+    );
+    assert_eq!(lookups(), 2, "sibling map keys with dots are each looked up");
+
+    // A nested struct list over max_items skips item lookups without affecting sibling fields.
+    let response = app
+        .post("/tags/items")
+        .json(json!({
+            "items": [{ "tag_id": 1 }, { "tag_id": 2 }, { "tag_id": 3 }],
+            "fallback_tag_id": 999,
+        }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({
+            "items": ["The items field must not have more than 2 items."],
+            "fallback_tag_id": ["The selected fallback tag id is invalid."],
+        })
+    );
+    assert_eq!(
+        lookups(),
+        1,
+        "only the sibling field after the failed list queries the database"
+    );
 
     Ok(())
 }
