@@ -840,8 +840,8 @@ impl Builder {
     ///
     /// # Errors
     /// When `size` is 0 or the key isn't a column name, the stream's first item is an error and no
-    /// query runs. The stream ends after the first error from a query, from decoding a key, or
-    /// from mapping a row.
+    /// query runs. The stream ends with an error if a page's last key is NULL, a query fails,
+    /// or a key or row can't be decoded.
     #[track_caller]
     pub fn chunk_by_id<T: FromRow + Send + 'static>(
         &self,
@@ -896,7 +896,11 @@ impl Builder {
                 remaining = remaining.map(|remaining| remaining - rows.len() as u64);
                 let Some(last) = rows.last() else { break };
                 let index = position.map_or_else(|| key.as_str().into(), crate::db::ColumnIndex::Position);
-                after = Some(last.value(&index).map_err(|error| error.at(location))?);
+                let value = last.value(&index).map_err(|error| error.at(location))?;
+                if value.is_null() {
+                    Err(crate::error::fail(format!("`chunk_by_id` found NULL in `{key}`; use a non-null key column")).at(location))?;
+                }
+                after = Some(value);
                 let rows = rows
                     .iter()
                     .map(|row| read(row, Some(&connection)).map_err(|error| error.at(location)))
