@@ -55,6 +55,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `first_or_create` and `update_or_create` now require a lookup condition at compile time. [#1066](https://github.com/laravel/rust-framework/pull/1066)
 * `queue:clear` asks for confirmation in production. Pass `--force` in unattended scripts. [#826](https://github.com/laravel/rust-framework/pull/826)
 * `Decimal::round` rounds halfway values away from zero. [#386](https://github.com/laravel/rust-framework/pull/386)
+* Multipart bodies not read as a Laravel form, such as with Axum's `Multipart`, are now held to `LimitBody` instead of `LimitUploads`.
 
 ### Fixed
 
