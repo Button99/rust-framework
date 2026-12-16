@@ -1026,7 +1026,7 @@ async fn mysql_retries_a_query_on_a_closed_pooled_connection() -> laravel::Resul
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
-async fn mysql_reuses_a_connection_between_queries_and_transactions_without_pinging_it() -> laravel::Result<()> {
+async fn mysql_pings_a_reused_connection_only_after_a_second_idle() -> laravel::Result<()> {
     let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_MYSQL_URL")?);
     config.max_connections = 1;
     let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
@@ -1058,6 +1058,9 @@ async fn mysql_reuses_a_connection_between_queries_and_transactions_without_ping
         connection.query("SELECT CONNECTION_ID()").scalar::<u64>().await?,
         before_id
     );
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(pings().await?, after + 1);
 
     // Dropping an uncommitted root transaction closes that connection and opens a fresh one...
     drop(connection.begin().await?);
